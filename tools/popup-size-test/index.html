@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>window.open() size test</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 40rem; }
+  button { font: inherit; padding: .6rem 1rem; cursor: pointer; }
+  code { background: #eee; padding: .1rem .3rem; }
+</style>
+</head>
+<body>
+  <h1>window.open() size test</h1>
+  <p>
+    This page asks for a popup of <strong>900 &times; 300</strong> via
+    <code>window.open(..., "width=900,height=300")</code>.
+  </p>
+  <p>
+    If the popup comes out at 900 &times; 300, the browser honoured the page.
+    If it comes out at the size passed to <code>--window-size</code> on the
+    command line, the bug reproduces.
+  </p>
+  <button id="open">Open 900 &times; 300 popup</button>
+  <p id="reported"></p>
+  <script>
+    document.getElementById('open').addEventListener('click', function () {
+      var popup = window.open(
+        'target.html', '',
+        'width=900,height=300,resizable=yes,scrollbars=yes,status=no,menubar=yes,toolbar=yes,location=no');
+      document.getElementById('reported').textContent =
+        popup ? 'Popup opened. Now measure it.' : 'Popup was blocked.';
+    });
+  </script>
+</body>
+</html>

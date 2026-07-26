@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>popup</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 1rem; }
+  strong { font-size: 1.4rem; }
+</style>
+</head>
+<body>
+  <p>Requested viewport: <strong>900 &times; 300</strong></p>
+  <p>Actual viewport: <strong id="actual"></strong></p>
+  <p>Outer window: <strong id="outer"></strong></p>
+  <script>
+    function report() {
+      document.getElementById('actual').textContent =
+        window.innerWidth + ' \u00d7 ' + window.innerHeight;
+      document.getElementById('outer').textContent =
+        window.outerWidth + ' \u00d7 ' + window.outerHeight;
+    }
+    report();
+    window.addEventListener('resize', report);
+  </script>
+</body>
+</html>
