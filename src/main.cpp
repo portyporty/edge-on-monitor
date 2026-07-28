@@ -49,6 +49,11 @@ std::vector<HWND> g_placed;
 HMONITOR g_target = nullptr;
 ULONGLONG g_startTick = 0;
 ULONGLONG g_firstPlacedTick = 0;
+// True when at least one Edge frame existed before we launched. In that case
+// --new-window should produce a single frame; Chromium sometimes emits a
+// blank companion as well (e.g. racing an external https open from Spotify).
+bool g_hadExistingFrames = false;
+bool g_openedWithUrl = false;
 
 // Milliseconds from an arbitrary origin, used only to report how long a
 // correction takes. GetTickCount64 is too coarse for that.
@@ -76,9 +81,99 @@ void EnablePerMonitorDpiAwareness() {
     }
 }
 
+bool IsEmptyNewTabTitle(HWND window) {
+    wchar_t title[256] = {};
+    if (GetWindowTextW(window, title, ARRAYSIZE(title)) <= 0) {
+        return true;
+    }
+    // Edge / Chromium NTP titles across the locales we care about.
+    static const wchar_t* const kEmptyTitles[] = {
+        L"New tab",
+        L"Yeni sekme",
+        L"Nueva pestaña",
+        L"Nouvel onglet",
+        L"Neue Registerkarte",
+    };
+    for (const wchar_t* candidate : kEmptyTitles) {
+        if (_wcsicmp(title, candidate) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CloseSurplusFrame(HWND window) {
+    LogF(L"closing surplus Edge frame %p", window);
+    g_known.insert(window);
+    PostMessageW(window, WM_CLOSE, 0, 0);
+}
+
+void DropBlankCompanions() {
+    if (g_placed.size() <= 1) {
+        return;
+    }
+
+    std::vector<HWND> blanks;
+    std::vector<HWND> kept;
+    blanks.reserve(g_placed.size());
+    kept.reserve(g_placed.size());
+    for (HWND window : g_placed) {
+        if (!IsWindow(window)) {
+            continue;
+        }
+        if (IsEmptyNewTabTitle(window)) {
+            blanks.push_back(window);
+        } else {
+            kept.push_back(window);
+        }
+    }
+
+    // Real page + blank New Tab companion(s): keep the page(s), drop blanks.
+    if (!kept.empty() && !blanks.empty()) {
+        for (HWND blank : blanks) {
+            CloseSurplusFrame(blank);
+        }
+        g_placed.swap(kept);
+        return;
+    }
+
+    // Warm start: --new-window means one frame. Keep the first, drop the rest.
+    if (g_hadExistingFrames && g_placed.size() > 1) {
+        kept.clear();
+        kept.push_back(g_placed.front());
+        for (size_t i = 1; i < g_placed.size(); ++i) {
+            if (IsWindow(g_placed[i])) {
+                CloseSurplusFrame(g_placed[i]);
+            }
+        }
+        g_placed.swap(kept);
+    }
+}
+
 void ConsiderWindow(HWND window) {
     if (g_known.count(window) != 0 || !IsEdgeBrowserWindow(window)) {
         return;
+    }
+
+    // Fast path: warm start already got its one frame — anything else is surplus.
+    if (g_hadExistingFrames && !g_placed.empty()) {
+        CloseSurplusFrame(window);
+        return;
+    }
+
+    // Blank New Tab arriving after a real page in this same launch: drop it.
+    if (!g_placed.empty() && IsEmptyNewTabTitle(window)) {
+        bool haveRealPage = false;
+        for (HWND placed : g_placed) {
+            if (IsWindow(placed) && !IsEmptyNewTabTitle(placed)) {
+                haveRealPage = true;
+                break;
+            }
+        }
+        if (haveRealPage) {
+            CloseSurplusFrame(window);
+            return;
+        }
     }
 
     g_known.insert(window);
@@ -95,6 +190,13 @@ void ConsiderWindow(HWND window) {
         const double before = Now();
         PlaceMaximizedOn(window, g_target);
         LogF(L"corrected in %.2f ms", Now() - before);
+    }
+
+    // Blank may have arrived first; a titled page just landed — drop companions.
+    DropBlankCompanions();
+
+    if (g_openedWithUrl) {
+        CloseCompanionNewTabs(window);
     }
 }
 
@@ -128,6 +230,16 @@ void OnPoll() {
         }
     }
 
+    // Title becomes "X and N more pages" only after tabs finish loading, so keep
+    // trying through the settle window when we opened from an external URL.
+    if (g_openedWithUrl && g_firstPlacedTick != 0 && now - g_firstPlacedTick <= kSettleMs) {
+        for (HWND window : g_placed) {
+            if (IsWindow(window)) {
+                CloseCompanionNewTabs(window);
+            }
+        }
+    }
+
     const bool settled = g_firstPlacedTick != 0 && now - g_firstPlacedTick > kSettleMs;
     const bool timedOut = now - g_startTick > kGiveUpMs;
     if (settled || timedOut) {
@@ -154,8 +266,9 @@ int RunLauncher(const MonitorTarget& target, const std::wstring& forwardedArgume
     for (HWND window : CurrentEdgeWindows()) {
         g_known.insert(window);
     }
-    LogF(L"%zu Edge frame(s) already open, fallback monitor: %d", g_known.size(),
-         usedFallback ? 1 : 0);
+    g_hadExistingFrames = !g_known.empty();
+    LogF(L"%zu Edge frame(s) already open, fallback monitor: %d, url: %d", g_known.size(),
+         usedFallback ? 1 : 0, g_openedWithUrl ? 1 : 0);
 
     HWINEVENTHOOK hook =
         SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, OnWindowShown, 0, 0,
@@ -282,6 +395,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (IsLauncherFlag(argument)) {
             flags.push_back(argument);
             continue;
+        }
+        if (LooksLikeUrl(argument)) {
+            g_openedWithUrl = true;
         }
         if (!forwarded.empty()) {
             forwarded += L" ";

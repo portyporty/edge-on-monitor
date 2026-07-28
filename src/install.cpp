@@ -250,6 +250,36 @@ ShortcutInfo BuildLauncherShortcut(const ShortcutInfo& original,
     return shortcut;
 }
 
+// ShellExecute of http(s) resolves ProgId MSEdgeHTM. An HKCU open command
+// overrides the HKLM Edge one, so Spotify etc. hit this launcher too.
+bool RegisterUrlHandler(const std::wstring& launcherArguments) {
+    std::wstring command = L"\"" + OwnExecutablePath() + L"\"";
+    if (!launcherArguments.empty()) {
+        command += L" ";
+        command += launcherArguments;
+    }
+    command += L" \"%1\"";
+
+    const LSTATUS status = RegSetKeyValueW(
+        HKEY_CURRENT_USER, L"Software\\Classes\\MSEdgeHTM\\shell\\open\\command", nullptr, REG_SZ,
+        command.c_str(), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+    if (status != ERROR_SUCCESS) {
+        LogF(L"RegSetKeyValueW for URL handler failed (%ld)", status);
+        return false;
+    }
+    LogF(L"registered URL handler: %s", command.c_str());
+    return true;
+}
+
+void UnregisterUrlHandler() {
+    const LSTATUS status = RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\MSEdgeHTM");
+    if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND) {
+        LogF(L"unregistered URL handler");
+        return;
+    }
+    LogF(L"RegDeleteTreeW for URL handler failed (%ld)", status);
+}
+
 }  // namespace
 
 bool InstallOverTaskbarPin(const std::wstring& launcherArguments, std::wstring* message) {
@@ -290,15 +320,26 @@ bool InstallOverTaskbarPin(const std::wstring& launcherArguments, std::wstring* 
         return false;
     }
 
+    if (!RegisterUrlHandler(replacement.arguments)) {
+        *message = L"Pinned shortcut updated, but could not register the URL handler.\n"
+                   L"External links (Spotify etc.) may still open a blank companion tab.";
+        LogF(L"installed pin but URL handler failed, AUMID=%s, args=%s",
+             replacement.appUserModelId.c_str(), replacement.arguments.c_str());
+        return false;
+    }
+
     LogF(L"installed over taskbar pin, AUMID=%s, args=%s", replacement.appUserModelId.c_str(),
          replacement.arguments.c_str());
 
     *message = L"Installed.\n\nOriginal shortcut backed up to:\n" + backup +
-               L"\n\nExplorer has to be restarted for the taskbar to pick this up.";
+               L"\n\nhttp(s) links now open through this launcher too.\n"
+               L"Explorer has to be restarted for the taskbar to pick this up.";
     return true;
 }
 
 bool RestoreTaskbarPin(std::wstring* message) {
+    UnregisterUrlHandler();
+
     const std::wstring pinPath = TaskbarPinPath();
     const std::wstring backup = BackupPath();
     if (pinPath.empty() || backup.empty() ||

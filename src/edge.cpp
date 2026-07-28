@@ -174,3 +174,123 @@ bool LaunchEdgeWindow(const std::wstring& executable, const std::wstring& forwar
     CloseHandle(process.hProcess);
     return true;
 }
+
+bool LooksLikeUrl(const std::wstring& argument) {
+    if (argument.rfind(L"http://", 0) == 0 || argument.rfind(L"https://", 0) == 0) {
+        return true;
+    }
+    if (argument.rfind(L"microsoft-edge:", 0) == 0) {
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+bool TitleHasExtraPages(const wchar_t* title) {
+    return wcsstr(title, L" more page") != nullptr || wcsstr(title, L" sayfa daha") != nullptr;
+}
+
+bool ActiveTabIsNewTab(const wchar_t* title) {
+    static const wchar_t* const kPrefixes[] = {
+        L"New tab",
+        L"Yeni sekme",
+        L"Nueva pestaña",
+        L"Nouvel onglet",
+        L"Neue Registerkarte",
+    };
+    for (const wchar_t* prefix : kPrefixes) {
+        const size_t len = wcslen(prefix);
+        if (_wcsnicmp(title, prefix, len) != 0) {
+            continue;
+        }
+        const wchar_t next = title[len];
+        if (next == L'\0' || next == L' ' || next == L'-') {
+            return true;
+        }
+    }
+    return false;
+}
+
+void SendCtrlKey(WORD vk, bool withShift) {
+    INPUT inputs[6] = {};
+    int count = 0;
+
+    inputs[count].type = INPUT_KEYBOARD;
+    inputs[count].ki.wVk = VK_CONTROL;
+    ++count;
+    if (withShift) {
+        inputs[count].type = INPUT_KEYBOARD;
+        inputs[count].ki.wVk = VK_SHIFT;
+        ++count;
+    }
+    inputs[count].type = INPUT_KEYBOARD;
+    inputs[count].ki.wVk = vk;
+    ++count;
+
+    inputs[count].type = INPUT_KEYBOARD;
+    inputs[count].ki.wVk = vk;
+    inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
+    ++count;
+    if (withShift) {
+        inputs[count].type = INPUT_KEYBOARD;
+        inputs[count].ki.wVk = VK_SHIFT;
+        inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
+        ++count;
+    }
+    inputs[count].type = INPUT_KEYBOARD;
+    inputs[count].ki.wVk = VK_CONTROL;
+    inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
+    ++count;
+
+    SendInput(static_cast<UINT>(count), inputs, sizeof(INPUT));
+}
+
+}  // namespace
+
+void CloseCompanionNewTabs(HWND window) {
+    if (window == nullptr || !IsWindow(window)) {
+        return;
+    }
+
+    // Polling calls this often; don't spam Ctrl+Tab while the title is still settling.
+    static ULONGLONG lastAttemptTick = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now - lastAttemptTick < 350) {
+        return;
+    }
+
+    wchar_t title[512] = {};
+    GetWindowTextW(window, title, ARRAYSIZE(title));
+    if (!TitleHasExtraPages(title)) {
+        return;
+    }
+    lastAttemptTick = now;
+
+    const DWORD foreThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const DWORD ourThread = GetCurrentThreadId();
+    if (foreThread != 0 && foreThread != ourThread) {
+        AttachThreadInput(ourThread, foreThread, TRUE);
+    }
+    SetForegroundWindow(window);
+    if (foreThread != 0 && foreThread != ourThread) {
+        AttachThreadInput(ourThread, foreThread, FALSE);
+    }
+
+    // One pass over the sibling tabs; only NTP companions are closed.
+    for (int i = 0; i < 8; ++i) {
+        GetWindowTextW(window, title, ARRAYSIZE(title));
+        if (!TitleHasExtraPages(title)) {
+            return;
+        }
+
+        SendCtrlKey(VK_TAB, false);
+        Sleep(120);
+        GetWindowTextW(window, title, ARRAYSIZE(title));
+        if (ActiveTabIsNewTab(title)) {
+            LogF(L"closing companion New Tab in frame %p", window);
+            SendCtrlKey('W', false);
+            Sleep(120);
+        }
+    }
+}

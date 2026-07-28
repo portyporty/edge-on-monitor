@@ -19,3 +19,12 @@ std::vector<HWND> CurrentEdgeWindows();
 // created at all; a successful call says nothing about whether a window will
 // actually appear.
 bool LaunchEdgeWindow(const std::wstring& executable, const std::wstring& forwardedArguments);
+
+// True if the argument looks like a URL Edge should open (http(s) or
+// microsoft-edge:). Used to decide whether to strip companion New Tab pages.
+bool LooksLikeUrl(const std::wstring& argument);
+
+// When Edge cold-starts from an external URL it often restores a blank New Tab
+// next to the requested page ("Instagram and 1 more page"). Close those NTP
+// companions; leave any real restored tabs alone.
+void CloseCompanionNewTabs(HWND window);
