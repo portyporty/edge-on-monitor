@@ -53,7 +53,8 @@ ULONGLONG g_firstPlacedTick = 0;
 // --new-window should produce a single frame; Chromium sometimes emits a
 // blank companion as well (e.g. racing an external https open from Spotify).
 bool g_hadExistingFrames = false;
-bool g_openedWithUrl = false;
+// External http(s)/file open (Spotify, desktop PDF, …) — not a bare taskbar click.
+bool g_openedWithDocument = false;
 
 // Milliseconds from an arbitrary origin, used only to report how long a
 // correction takes. GetTickCount64 is too coarse for that.
@@ -195,7 +196,7 @@ void ConsiderWindow(HWND window) {
     // Blank may have arrived first; a titled page just landed — drop companions.
     DropBlankCompanions();
 
-    if (g_openedWithUrl) {
+    if (g_openedWithDocument) {
         CloseCompanionNewTabs(window);
     }
 }
@@ -232,7 +233,7 @@ void OnPoll() {
 
     // Title becomes "X and N more pages" only after tabs finish loading, so keep
     // trying through the settle window when we opened from an external URL.
-    if (g_openedWithUrl && g_firstPlacedTick != 0 && now - g_firstPlacedTick <= kSettleMs) {
+    if (g_openedWithDocument && g_firstPlacedTick != 0 && now - g_firstPlacedTick <= kSettleMs) {
         for (HWND window : g_placed) {
             if (IsWindow(window)) {
                 CloseCompanionNewTabs(window);
@@ -263,19 +264,34 @@ int RunLauncher(const MonitorTarget& target, const std::wstring& forwardedArgume
         return 1;
     }
 
+    // Link / PDF / file: prefer a tab in an existing frame on the target monitor
+    // so the last-focused secondary window does not steal the open.
+    if (g_openedWithDocument) {
+        HWND existing = FindEdgeWindowOnMonitor(g_target);
+        if (existing != nullptr) {
+            LogF(L"document open: reusing frame %p on target (fallback monitor: %d)", existing,
+                 usedFallback ? 1 : 0);
+            ActivateEdgeWindow(existing);
+            // Give Chromium a beat to treat this frame as last-active.
+            Sleep(80);
+            return LaunchEdgeWindow(executable, forwardedArguments, false) ? 0 : 1;
+        }
+        LogF(L"document open: no frame on target, forcing new window");
+    }
+
     for (HWND window : CurrentEdgeWindows()) {
         g_known.insert(window);
     }
     g_hadExistingFrames = !g_known.empty();
-    LogF(L"%zu Edge frame(s) already open, fallback monitor: %d, url: %d", g_known.size(),
-         usedFallback ? 1 : 0, g_openedWithUrl ? 1 : 0);
+    LogF(L"%zu Edge frame(s) already open, fallback monitor: %d, document: %d", g_known.size(),
+         usedFallback ? 1 : 0, g_openedWithDocument ? 1 : 0);
 
     HWINEVENTHOOK hook =
         SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, OnWindowShown, 0, 0,
                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
     g_startTick = GetTickCount64();
-    if (!LaunchEdgeWindow(executable, forwardedArguments)) {
+    if (!LaunchEdgeWindow(executable, forwardedArguments, true)) {
         if (hook != nullptr) {
             UnhookWinEvent(hook);
         }
@@ -396,8 +412,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             flags.push_back(argument);
             continue;
         }
-        if (LooksLikeUrl(argument)) {
-            g_openedWithUrl = true;
+        if (LooksLikeOpenable(argument)) {
+            g_openedWithDocument = true;
         }
         if (!forwarded.empty()) {
             forwarded += L" ";

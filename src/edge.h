@@ -15,14 +15,25 @@ bool IsEdgeBrowserWindow(HWND window);
 
 std::vector<HWND> CurrentEdgeWindows();
 
-// Starts a new browser window. Returns false if the process could not be
-// created at all; a successful call says nothing about whether a window will
-// actually appear.
-bool LaunchEdgeWindow(const std::wstring& executable, const std::wstring& forwardedArguments);
+// Highest-Z Edge browser frame already sitting on the given monitor, or null.
+HWND FindEdgeWindowOnMonitor(HMONITOR monitor);
+
+// Brings an Edge frame to the foreground so a subsequent launch without
+// --new-window opens a tab there instead of in whichever window last had focus.
+bool ActivateEdgeWindow(HWND window);
+
+// Starts Edge. forceNewWindow adds --new-window (taskbar / no existing frame on
+// the target monitor). Without it, Chromium opens the URL/file in the last
+// active frame — call ActivateEdgeWindow on the target first.
+bool LaunchEdgeWindow(const std::wstring& executable, const std::wstring& forwardedArguments,
+                      bool forceNewWindow);
 
 // True if the argument looks like a URL Edge should open (http(s) or
 // microsoft-edge:). Used to decide whether to strip companion New Tab pages.
 bool LooksLikeUrl(const std::wstring& argument);
+
+// True for URLs, file:// links, and local/UNC paths (desktop PDFs, etc.).
+bool LooksLikeOpenable(const std::wstring& argument);
 
 // When Edge cold-starts from an external URL it often restores a blank New Tab
 // next to the requested page ("Instagram and 1 more page"). Close those NTP

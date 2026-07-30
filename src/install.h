@@ -6,16 +6,17 @@
 // launcher, keeping the original icon, display name and AppUserModelID so the
 // taskbar still treats it as Edge. The original is backed up first.
 //
-// Also registers an HKCU override so http(s) opens (Spotify, etc.) go through
-// this launcher — otherwise those launches never see us and Edge restores a
-// blank New Tab next to the requested URL.
+// Also registers HKCU overrides so http(s) and PDF opens (Spotify, desktop
+// files, etc.) go through this launcher — otherwise those launches never see
+// us, Edge restores a blank New Tab next to the URL, and tabs land in the
+// last-focused window even when it sits on the wrong monitor.
 //
 // launcherArguments are this program's own switches to bake into the shortcut
 // (currently only --monitor=...); the browser switches found on the shortcut
 // being replaced are preserved after them.
 bool InstallOverTaskbarPin(const std::wstring& launcherArguments, std::wstring* message);
 
-// Restores the backed up shortcut and removes the URL-handler override.
+// Restores the backed up shortcut and removes the URL/PDF handler overrides.
 bool RestoreTaskbarPin(std::wstring* message);
 
 // Writes a shortcut into the Start Menu instead, for the case where the taskbar

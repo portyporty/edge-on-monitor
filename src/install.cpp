@@ -250,8 +250,24 @@ ShortcutInfo BuildLauncherShortcut(const ShortcutInfo& original,
     return shortcut;
 }
 
-// ShellExecute of http(s) resolves ProgId MSEdgeHTM. An HKCU open command
-// overrides the HKLM Edge one, so Spotify etc. hit this launcher too.
+// ShellExecute of http(s) / .pdf resolves ProgId MSEdgeHTM / MSEdgePDF. An HKCU
+// open command overrides the HKLM Edge one, so Spotify, desktop PDFs, etc. hit
+// this launcher too.
+bool RegisterProgIdHandler(const wchar_t* progId, const std::wstring& command) {
+    std::wstring key = L"Software\\Classes\\";
+    key += progId;
+    key += L"\\shell\\open\\command";
+    const LSTATUS status =
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), nullptr, REG_SZ, command.c_str(),
+                        static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+    if (status != ERROR_SUCCESS) {
+        LogF(L"RegSetKeyValueW for %s failed (%ld)", progId, status);
+        return false;
+    }
+    LogF(L"registered %s handler: %s", progId, command.c_str());
+    return true;
+}
+
 bool RegisterUrlHandler(const std::wstring& launcherArguments) {
     std::wstring command = L"\"" + OwnExecutablePath() + L"\"";
     if (!launcherArguments.empty()) {
@@ -260,24 +276,23 @@ bool RegisterUrlHandler(const std::wstring& launcherArguments) {
     }
     command += L" \"%1\"";
 
-    const LSTATUS status = RegSetKeyValueW(
-        HKEY_CURRENT_USER, L"Software\\Classes\\MSEdgeHTM\\shell\\open\\command", nullptr, REG_SZ,
-        command.c_str(), static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
-    if (status != ERROR_SUCCESS) {
-        LogF(L"RegSetKeyValueW for URL handler failed (%ld)", status);
-        return false;
-    }
-    LogF(L"registered URL handler: %s", command.c_str());
-    return true;
+    const bool httpOk = RegisterProgIdHandler(L"MSEdgeHTM", command);
+    const bool pdfOk = RegisterProgIdHandler(L"MSEdgePDF", command);
+    return httpOk && pdfOk;
 }
 
 void UnregisterUrlHandler() {
-    const LSTATUS status = RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\MSEdgeHTM");
-    if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND) {
-        LogF(L"unregistered URL handler");
-        return;
+    static const wchar_t* const kProgIds[] = {L"MSEdgeHTM", L"MSEdgePDF"};
+    for (const wchar_t* progId : kProgIds) {
+        std::wstring key = L"Software\\Classes\\";
+        key += progId;
+        const LSTATUS status = RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
+        if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND) {
+            LogF(L"unregistered %s handler", progId);
+            continue;
+        }
+        LogF(L"RegDeleteTreeW for %s failed (%ld)", progId, status);
     }
-    LogF(L"RegDeleteTreeW for URL handler failed (%ld)", status);
 }
 
 }  // namespace
@@ -321,9 +336,9 @@ bool InstallOverTaskbarPin(const std::wstring& launcherArguments, std::wstring* 
     }
 
     if (!RegisterUrlHandler(replacement.arguments)) {
-        *message = L"Pinned shortcut updated, but could not register the URL handler.\n"
-                   L"External links (Spotify etc.) may still open a blank companion tab.";
-        LogF(L"installed pin but URL handler failed, AUMID=%s, args=%s",
+        *message = L"Pinned shortcut updated, but could not register the URL/PDF handlers.\n"
+                   L"External links or desktop PDFs may still open on the wrong monitor.";
+        LogF(L"installed pin but shell handlers failed, AUMID=%s, args=%s",
              replacement.appUserModelId.c_str(), replacement.arguments.c_str());
         return false;
     }
@@ -332,7 +347,7 @@ bool InstallOverTaskbarPin(const std::wstring& launcherArguments, std::wstring* 
          replacement.arguments.c_str());
 
     *message = L"Installed.\n\nOriginal shortcut backed up to:\n" + backup +
-               L"\n\nhttp(s) links now open through this launcher too.\n"
+               L"\n\nhttp(s) links and PDFs now open through this launcher too.\n"
                L"Explorer has to be restarted for the taskbar to pick this up.";
     return true;
 }

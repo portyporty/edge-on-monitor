@@ -146,8 +146,57 @@ std::vector<HWND> CurrentEdgeWindows() {
     return windows;
 }
 
-bool LaunchEdgeWindow(const std::wstring& executable, const std::wstring& forwardedArguments) {
-    std::wstring commandLine = QuoteIfNeeded(executable) + L" --new-window";
+HWND FindEdgeWindowOnMonitor(HMONITOR monitor) {
+    if (monitor == nullptr) {
+        return nullptr;
+    }
+    // EnumWindows walks top-to-bottom Z-order, so the first match is the
+    // front-most Edge frame on that monitor.
+    for (HWND window : CurrentEdgeWindows()) {
+        if (MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == monitor) {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+bool ActivateEdgeWindow(HWND window) {
+    if (window == nullptr || !IsWindow(window)) {
+        return false;
+    }
+
+    if (IsIconic(window)) {
+        ShowWindow(window, SW_RESTORE);
+    }
+
+    DWORD processId = 0;
+    GetWindowThreadProcessId(window, &processId);
+    if (processId != 0) {
+        AllowSetForegroundWindow(processId);
+    }
+
+    const DWORD foreThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const DWORD ourThread = GetCurrentThreadId();
+    if (foreThread != 0 && foreThread != ourThread) {
+        AttachThreadInput(ourThread, foreThread, TRUE);
+    }
+    BringWindowToTop(window);
+    SetForegroundWindow(window);
+    if (foreThread != 0 && foreThread != ourThread) {
+        AttachThreadInput(ourThread, foreThread, FALSE);
+    }
+
+    const bool ok = GetForegroundWindow() == window;
+    LogF(L"activate frame %p -> %d", window, ok ? 1 : 0);
+    return ok;
+}
+
+bool LaunchEdgeWindow(const std::wstring& executable, const std::wstring& forwardedArguments,
+                      bool forceNewWindow) {
+    std::wstring commandLine = QuoteIfNeeded(executable);
+    if (forceNewWindow) {
+        commandLine += L" --new-window";
+    }
     if (!forwardedArguments.empty()) {
         commandLine += L" " + forwardedArguments;
     }
@@ -180,6 +229,26 @@ bool LooksLikeUrl(const std::wstring& argument) {
         return true;
     }
     if (argument.rfind(L"microsoft-edge:", 0) == 0) {
+        return true;
+    }
+    return false;
+}
+
+bool LooksLikeOpenable(const std::wstring& argument) {
+    if (argument.empty()) {
+        return false;
+    }
+    if (LooksLikeUrl(argument) || argument.rfind(L"file:", 0) == 0) {
+        return true;
+    }
+    // Local path: C:\... or C:/...
+    if (argument.size() >= 3 && ((argument[0] >= L'A' && argument[0] <= L'Z') ||
+                                 (argument[0] >= L'a' && argument[0] <= L'z')) &&
+        argument[1] == L':' && (argument[2] == L'\\' || argument[2] == L'/')) {
+        return true;
+    }
+    // UNC path: \\server\share\...
+    if (argument.rfind(L"\\\\", 0) == 0) {
         return true;
     }
     return false;
