@@ -39,3 +39,9 @@ bool LooksLikeOpenable(const std::wstring& argument);
 // next to the requested page ("Instagram and 1 more page"). Close those NTP
 // companions; leave any real restored tabs alone.
 void CloseCompanionNewTabs(HWND window);
+
+// Writes an AppUserModelID onto an Edge window. Edge's own process publishes
+// bare "MSEdge", while an existing taskbar pin keeps the id it was created
+// with (often "MSEdge.<profile hash>"). The window has to carry the pin's id
+// or the taskbar shows a second button.
+void StampWindowAppUserModelId(HWND window, const wchar_t* appId);

@@ -1,5 +1,8 @@
 #include "edge.h"
 
+#include <objbase.h>
+#include <shobjidl.h>
+
 #include <dwmapi.h>
 #include <strsafe.h>
 
@@ -66,6 +69,11 @@ std::wstring QuoteIfNeeded(const std::wstring& argument) {
     }
     return L"\"" + argument + L"\"";
 }
+
+const IID kIidPropertyStore = {
+    0x886D8EEB, 0x8CF2, 0x4446, {0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99}};
+const PROPERTYKEY kAppUserModelIdKey = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5};
 
 }  // namespace
 
@@ -222,6 +230,50 @@ bool LaunchEdgeWindow(const std::wstring& executable, const std::wstring& forwar
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return true;
+}
+
+void StampWindowAppUserModelId(HWND window, const wchar_t* appId) {
+    if (window == nullptr || appId == nullptr || appId[0] == L'\0' || !IsWindow(window)) {
+        return;
+    }
+
+    IPropertyStore* store = nullptr;
+    const HRESULT opened = SHGetPropertyStoreForWindow(window, kIidPropertyStore,
+                                                       reinterpret_cast<void**>(&store));
+    if (FAILED(opened) || store == nullptr) {
+        LogF(L"SHGetPropertyStoreForWindow failed for %p (hr %08lx)", window,
+             static_cast<unsigned long>(opened));
+        return;
+    }
+
+    PROPVARIANT current = {};
+    PropVariantInit(&current);
+    bool already = false;
+    if (SUCCEEDED(store->GetValue(kAppUserModelIdKey, &current)) && current.vt == VT_LPWSTR &&
+        current.pwszVal != nullptr) {
+        already = wcscmp(current.pwszVal, appId) == 0;
+    }
+    PropVariantClear(&current);
+    if (already) {
+        store->Release();
+        return;
+    }
+
+    const size_t bytes = (wcslen(appId) + 1) * sizeof(wchar_t);
+    PROPVARIANT value = {};
+    PropVariantInit(&value);
+    value.vt = VT_LPWSTR;
+    value.pwszVal = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
+    if (value.pwszVal != nullptr) {
+        memcpy(value.pwszVal, appId, bytes);
+        HRESULT hr = store->SetValue(kAppUserModelIdKey, value);
+        if (SUCCEEDED(hr)) {
+            hr = store->Commit();
+        }
+        LogF(L"stamped AUMID %s on %p (hr %08lx)", appId, window, static_cast<unsigned long>(hr));
+    }
+    PropVariantClear(&value);
+    store->Release();
 }
 
 bool LooksLikeUrl(const std::wstring& argument) {

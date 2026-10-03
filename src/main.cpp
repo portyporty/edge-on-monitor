@@ -46,6 +46,9 @@ constexpr wchar_t kMonitorSwitch[] = L"--monitor=";
 
 std::unordered_set<HWND> g_known;
 std::vector<HWND> g_placed;
+// AppUserModelID of the pinned shortcut. Stamped onto each new frame so the
+// taskbar groups it with that pin instead of opening a second Edge button.
+std::wstring g_windowAppId;
 HMONITOR g_target = nullptr;
 ULONGLONG g_startTick = 0;
 ULONGLONG g_firstPlacedTick = 0;
@@ -183,6 +186,12 @@ void ConsiderWindow(HWND window) {
         g_firstPlacedTick = GetTickCount64();
     }
 
+    // Before the restore/maximize cycle, so that show-state change re-registers
+    // the taskbar button under the pin's id instead of as a second Edge icon.
+    if (!g_windowAppId.empty()) {
+        StampWindowAppUserModelId(window, g_windowAppId.c_str());
+    }
+
     const bool alreadyCorrect = IsOnMonitor(window, g_target) && IsZoomed(window);
     LogF(L"new Edge frame %p after %llu ms (on target: %d, maximized: %d)", window,
          GetTickCount64() - g_startTick, IsOnMonitor(window, g_target) ? 1 : 0,
@@ -219,6 +228,14 @@ void OnPoll() {
 
     const ULONGLONG now = GetTickCount64();
 
+    if (g_firstPlacedTick != 0 && now - g_firstPlacedTick <= kSettleMs && !g_windowAppId.empty()) {
+        for (HWND window : g_placed) {
+            if (IsWindow(window)) {
+                StampWindowAppUserModelId(window, g_windowAppId.c_str());
+            }
+        }
+    }
+
     if (g_firstPlacedTick != 0 && now - g_firstPlacedTick <= kReassertMs) {
         for (HWND window : g_placed) {
             if (!IsWindow(window)) {
@@ -253,6 +270,8 @@ void OnPoll() {
 
 int RunLauncher(const MonitorTarget& target, const std::wstring& forwardedArguments) {
     EnablePerMonitorDpiAwareness();
+    g_windowAppId = TaskbarPinAppUserModelId();
+    LogF(L"taskbar pin AUMID: %s", g_windowAppId.empty() ? L"(none)" : g_windowAppId.c_str());
 
     bool usedFallback = false;
     g_target = ResolveMonitor(target, &usedFallback);

@@ -56,10 +56,105 @@ std::wstring EnvironmentPath(const wchar_t* variable, const wchar_t* suffix) {
     return std::wstring(base) + suffix;
 }
 
+std::wstring LeafOf(const std::wstring& filePath);
+bool PointsAtLauncher(const std::wstring& target);
+bool ReadShortcut(const std::wstring& path, ShortcutInfo* info);
+
+bool AumidIsEdge(const std::wstring& appUserModelId) {
+    return appUserModelId.size() >= 6 && _wcsnicmp(appUserModelId.c_str(), L"MSEdge", 6) == 0;
+}
+
+bool IsEdgePin(const std::wstring& path, const ShortcutInfo& info) {
+    if (_wcsicmp(LeafOf(path).c_str(), L"Microsoft Edge.lnk") == 0) {
+        return true;
+    }
+    if (_wcsicmp(LeafOf(info.target).c_str(), L"msedge.exe") == 0) {
+        return true;
+    }
+    return AumidIsEdge(info.appUserModelId);
+}
+
+int EdgePinScore(const std::wstring& path, const ShortcutInfo& info) {
+    if (!IsEdgePin(path, info)) {
+        return 0;
+    }
+    int score = 1;
+    if (_wcsicmp(LeafOf(path).c_str(), L"Microsoft Edge.lnk") == 0) {
+        score += 4;
+    }
+    if (_wcsicmp(LeafOf(info.target).c_str(), L"msedge.exe") == 0) {
+        score += 2;
+    }
+    // A reinstall has to find the shortcut we already rewrote.
+    if (PointsAtLauncher(info.target)) {
+        score += 8;
+    }
+    if (path.find(L"\\TaskBar\\") != std::wstring::npos) {
+        score += 1;
+    }
+    return score;
+}
+
+void ConsiderEdgePin(const std::wstring& path, int* bestScore, std::wstring* bestPath) {
+    ShortcutInfo info;
+    if (!ReadShortcut(path, &info)) {
+        return;
+    }
+    const int score = EdgePinScore(path, info);
+    if (score > *bestScore) {
+        *bestScore = score;
+        *bestPath = path;
+    }
+}
+
+void ConsiderLinksIn(const std::wstring& directory, int* bestScore, std::wstring* bestPath) {
+    WIN32_FIND_DATAW data = {};
+    const HANDLE find = FindFirstFileW((directory + L"\\*.lnk").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            continue;
+        }
+        ConsiderEdgePin(directory + L"\\" + data.cFileName, bestScore, bestPath);
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+}
+
+// Windows 11 keeps a taskbar pin in one of two places. An explicit pin is
+// TaskBar\Microsoft Edge.lnk. Pinning the running Edge button instead writes
+// ImplicitAppShortcuts\<hash>\Microsoft Edge.lnk and leaves TaskBar empty.
+// Both are the shortcut the taskbar actually launches.
 std::wstring TaskbarPinPath() {
-    return EnvironmentPath(
-        L"APPDATA",
-        L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Microsoft Edge.lnk");
+    const std::wstring root = EnvironmentPath(
+        L"APPDATA", L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned");
+    if (root.empty()) {
+        return std::wstring();
+    }
+
+    int bestScore = 0;
+    std::wstring bestPath;
+
+    ConsiderLinksIn(root + L"\\TaskBar", &bestScore, &bestPath);
+
+    const std::wstring implicit = root + L"\\ImplicitAppShortcuts";
+    WIN32_FIND_DATAW data = {};
+    const HANDLE find = FindFirstFileW((implicit + L"\\*").c_str(), &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                continue;
+            }
+            if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0) {
+                continue;
+            }
+            ConsiderLinksIn(implicit + L"\\" + data.cFileName, &bestScore, &bestPath);
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+
+    return bestPath;
 }
 
 std::wstring StartMenuPath() {
@@ -207,6 +302,28 @@ bool WriteShortcut(const std::wstring& path, const ShortcutInfo& info) {
     return saved;
 }
 
+// The taskbar remembers the id the pin was created with. Edge's Default
+// windows then publish bare "MSEdge", and that mismatch is a second button.
+// Keep a profile hash. If an earlier install collapsed one to bare "MSEdge",
+// take it back from the backup.
+std::wstring AppIdForShortcut(const ShortcutInfo& original) {
+    if (!original.appUserModelId.empty() &&
+        _wcsicmp(original.appUserModelId.c_str(), kFallbackAppUserModelId) != 0) {
+        return original.appUserModelId;
+    }
+
+    ShortcutInfo backup;
+    const std::wstring backupPath = BackupPath();
+    if (!backupPath.empty() && ReadShortcut(backupPath, &backup) && backup.appUserModelId.size() > 7 &&
+        _wcsnicmp(backup.appUserModelId.c_str(), L"MSEdge.", 7) == 0) {
+        return backup.appUserModelId;
+    }
+    if (original.appUserModelId.empty()) {
+        return kFallbackAppUserModelId;
+    }
+    return original.appUserModelId;
+}
+
 ShortcutInfo BuildLauncherShortcut(const ShortcutInfo& original,
                                    const std::wstring& launcherArguments) {
     const std::wstring self = OwnExecutablePath();
@@ -230,8 +347,7 @@ ShortcutInfo BuildLauncherShortcut(const ShortcutInfo& original,
     shortcut.target = self;
     shortcut.workingDirectory = DirectoryOf(self);
     shortcut.description = original.description.empty() ? L"Microsoft Edge" : original.description;
-    shortcut.appUserModelId =
-        original.appUserModelId.empty() ? kFallbackAppUserModelId : original.appUserModelId;
+    shortcut.appUserModelId = AppIdForShortcut(original);
 
     shortcut.arguments = launcherArguments;
     if (!browserArguments.empty()) {
@@ -297,12 +413,32 @@ void UnregisterUrlHandler() {
 
 }  // namespace
 
+std::wstring TaskbarPinAppUserModelId() {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool releaseCom = SUCCEEDED(com);
+
+    std::wstring appId;
+    const std::wstring path = TaskbarPinPath();
+    if (!path.empty()) {
+        ShortcutInfo info;
+        if (ReadShortcut(path, &info)) {
+            appId = info.appUserModelId;
+        }
+    }
+
+    if (releaseCom) {
+        CoUninitialize();
+    }
+    return appId;
+}
+
 bool InstallOverTaskbarPin(const std::wstring& launcherArguments, std::wstring* message) {
     const std::wstring pinPath = TaskbarPinPath();
     if (pinPath.empty() || GetFileAttributesW(pinPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
         *message = L"Edge is not pinned to the taskbar. Pin it first, then run --install again.";
         return false;
     }
+    LogF(L"taskbar pin: %s", pinPath.c_str());
 
     ShortcutInfo original;
     if (!ReadShortcut(pinPath, &original)) {

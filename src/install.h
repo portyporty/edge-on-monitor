@@ -16,6 +16,9 @@
 // being replaced are preserved after them.
 bool InstallOverTaskbarPin(const std::wstring& launcherArguments, std::wstring* message);
 
+// AppUserModelID currently stored on the pinned Edge shortcut, or empty.
+std::wstring TaskbarPinAppUserModelId();
+
 // Restores the backed up shortcut and removes the URL/PDF handler overrides.
 bool RestoreTaskbarPin(std::wstring* message);
 
